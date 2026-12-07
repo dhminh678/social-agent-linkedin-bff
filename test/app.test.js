@@ -13,7 +13,11 @@ const VERIFIER = 'verifier-hop-le-0123456789-0123456789-0123456789-abcdef';
 const CHALLENGE = sha256Base64Url(VERIFIER);
 
 /** Dựng server thật trên cổng ngẫu nhiên, LinkedIn giả và đồng hồ điều khiển được. */
-async function setup({ linkedIn, trustedProxyHops } = {}) {
+async function setup({
+  linkedIn,
+  trustedProxyHops,
+  appLinkSha256Fingerprints = [],
+} = {}) {
   const clock = { t: 1_000_000 };
   const calls = [];
   const fetchImpl = async (url, init) => {
@@ -21,7 +25,7 @@ async function setup({ linkedIn, trustedProxyHops } = {}) {
     return (linkedIn || (async () => ({ ok: true, json: async () => ({ access_token: 'AQtoken', expires_in: 5184000, scope: 'openid,profile,w_member_social', refresh_token: 'KHONG-DUOC-CHUYEN-TIEP' }) })))();
   };
   const handler = createApp({
-    config: { clientId: 'client_id_cong_khai', clientSecret: SECRET, publicUrl: 'https://bff.example.com/', appRedirectUri: APP_REDIRECT, trustedProxyHops },
+    config: { clientId: 'client_id_cong_khai', clientSecret: SECRET, publicUrl: 'https://bff.example.com/', appRedirectUri: APP_REDIRECT, trustedProxyHops, appLinkSha256Fingerprints, },
     fetchImpl,
     now: () => clock.t,
   });
@@ -621,6 +625,54 @@ test('hops=3 mà chuỗi X-Forwarded-For ngắn hơn 3 thì dùng địa chỉ k
       { 'X-Forwarded-For': '1.2.3.200' },
     );
     assert.equal(next.status, 429, 'mỗi giá trị giả khác nhau vẫn cùng một khóa (địa chỉ kết nối)');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('assetlinks trả đúng package và SHA-256 fingerprint', async () => {
+  const fingerprint =
+    'AA:7C:6B:5D:C2:24:C4:60:6C:0D:19:7B:30:0E:1F:E8:41:3C:05:DD:50:4B:A7:B6:9F:B1:AD:3F:2C:95:25:D9';
+
+  const ctx = await setup({
+    appLinkSha256Fingerprints: [fingerprint],
+  });
+
+  try {
+    const res = await ctx.get('/.well-known/assetlinks.json');
+
+    assert.equal(res.status, 200);
+    assert.ok(
+      res.headers.get('content-type').startsWith('application/json'),
+    );
+
+    assert.deepEqual(await res.json(), [
+      {
+        relation: [
+          'delegate_permission/common.handle_all_urls',
+        ],
+        target: {
+          namespace: 'android_app',
+          package_name: 'com.lttbdd.socialagent',
+          sha256_cert_fingerprints: [fingerprint],
+        },
+      },
+    ]);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('assetlinks trả 503 khi chưa cấu hình fingerprint', async () => {
+  const ctx = await setup();
+
+  try {
+    const res = await ctx.get('/.well-known/assetlinks.json');
+
+    assert.equal(res.status, 503);
+    assert.deepEqual(await res.json(), {
+      error: 'assetlinks_not_configured',
+    });
   } finally {
     await ctx.close();
   }

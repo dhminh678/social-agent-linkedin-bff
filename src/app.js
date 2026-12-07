@@ -176,6 +176,15 @@ function createApp({ config, fetchImpl = globalThis.fetch, now = Date.now, rando
   for (const key of ['clientId', 'clientSecret', 'publicUrl', 'appRedirectUri']) {
     if (!config || !config[key]) throw new Error(`Thiếu cấu hình: ${key}`);
   }
+  const appLinkFingerprints = config.appLinkSha256Fingerprints || [];
+const fingerprintPattern = /^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/;
+
+if (
+  !Array.isArray(appLinkFingerprints) ||
+  appLinkFingerprints.some((value) => !fingerprintPattern.test(value))
+) {
+  throw new Error('Fingerprint Android App Links không hợp lệ');
+}
   const makeToken = randomToken || (() => crypto.randomBytes(32).toString('base64url'));
   const callbackUrl = `${config.publicUrl.replace(/\/+$/, '')}/auth/linkedin/callback`;
   const pending = new ExpiringStore(now, AUTHORIZATION_TTL_MS);
@@ -373,6 +382,24 @@ function createApp({ config, fetchImpl = globalThis.fetch, now = Date.now, rando
   return async function handler(req, res) {
     try {
       const url = new URL(req.url, 'http://localhost');
+      if (req.method === 'GET' && url.pathname === '/.well-known/assetlinks.json') {
+        if (appLinkFingerprints.length === 0) {
+          return sendJson(res, 503, { error: 'assetlinks_not_configured' });
+        }
+
+        return sendJson(res, 200, [
+          {
+            relation: [
+              'delegate_permission/common.handle_all_urls',
+            ],
+            target: {
+              namespace: 'android_app',
+              package_name: 'com.lttbdd.socialagent',
+              sha256_cert_fingerprints: appLinkFingerprints,
+            },
+          },
+        ]);
+      }
       if (req.method === 'POST' && url.pathname === '/auth/linkedin/start') return await handleStart(req, res);
       if (req.method === 'GET' && url.pathname === '/auth/linkedin/callback') return await handleCallback(url, res);
       if (req.method === 'POST' && url.pathname === '/auth/linkedin/token') return await handleToken(req, res);

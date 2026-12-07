@@ -4,6 +4,13 @@ const http = require('node:http');
 const { createApp } = require('./app');
 const { parseTrustedProxyHops } = require('./config');
 
+const appLinkSha256Fingerprints = (
+  process.env.ANDROID_APP_LINK_SHA256_FINGERPRINTS || ''
+)
+  .split(/[,\s]+/)
+  .map((value) => value.trim().toUpperCase())
+  .filter(Boolean);
+
 const config = {
   clientId: process.env.LINKEDIN_MEMBER_CLIENT_ID,
   clientSecret: process.env.LINKEDIN_MEMBER_CLIENT_SECRET,
@@ -11,6 +18,7 @@ const config = {
   appRedirectUri: process.env.APP_REDIRECT_URI || 'com.lttbdd.socialagent://oauth/linkedin/callback',
   // Số proxy tin cậy đứng trước BFF. Render đặt biến RENDER=true; mặc định 3 trên Render (đã đo, xem config.js), 0 ở nơi khác = không tin X-Forwarded-For.
   trustedProxyHops: parseTrustedProxyHops(process.env.TRUSTED_PROXY_HOPS, Boolean(process.env.RENDER)),
+  appLinkSha256Fingerprints,
 };
 
 let handler;
