@@ -24,6 +24,8 @@ Thiết kế: `docs/research-social-api.md` (Luồng B) trong repo app. Không c
 | POST | `/auth/linkedin/start` | App đăng ký `{state, code_challenge}` (phiên sống 10 phút, dùng một lần) |
 | GET | `/auth/linkedin/callback` | LinkedIn chuyển về đây; BFF đổi `code` lấy token rồi 302 về app kèm `exchange_code` + `state` |
 | POST | `/auth/linkedin/token` | App gửi `{exchange_code, state, code_verifier}`; nhận `{access_token, token_type, expires_in, scope}` một lần (mã sống 60 giây) |
+| GET/HEAD | `/oauth/linkedin/app-callback` | Trang dự phòng EN/VI tĩnh khi trình duyệt không mở App Link; không đổi token hay echo query |
+| GET | `/.well-known/assetlinks.json` | Khai báo package/chứng chỉ ký cho Android xác minh domain |
 | GET | `/healthz` | Kiểm tra sống |
 
 BFF không chuyển tiếp `refresh_token`, không có refresh/logout, không ghi log token/code/state/verifier.
@@ -34,11 +36,28 @@ BFF không chuyển tiếp `refresh_token`, không có refresh/logout, không gh
 | `LINKEDIN_MEMBER_CLIENT_ID` | Client ID của App Member (công khai) |
 | `LINKEDIN_MEMBER_CLIENT_SECRET` | Primary Client Secret của App Member. **Chỉ đặt trên máy chủ.** |
 | `BFF_PUBLIC_URL` | URL HTTPS công khai của BFF, không có `/` cuối |
-| `APP_REDIRECT_URI` | Mặc định `com.lttbdd.socialagent://oauth/linkedin/callback` (trùng Manifest) |
+| `APP_REDIRECT_URI` | Mặc định `https://social-agent-linkedin-bff.onrender.com/oauth/linkedin/app-callback`, khớp Android #90. Nếu đặt env, phải là đúng URI này; scheme cũ/URI khác làm server từ chối khởi động. |
+| `ANDROID_APP_LINK_SHA256_FINGERPRINTS` | SHA-256 chứng chỉ ký APK, phân cách bằng dấu phẩy/khoảng trắng. Giữ fingerprint đã xác minh, chỉ bổ sung chứng chỉ được phép sau khi đối chiếu APK. Thiếu thì endpoint assetlinks trả 503. |
 | `PORT` | Mặc định 8787 |
 | `TRUSTED_PROXY_HOPS` | Số proxy tin cậy đứng trước BFF, dùng để lấy IP thật từ `X-Forwarded-For` (BFF lấy phần tử thứ N tính từ cuối). **Trên Render đã đo ngày 18/11: `3`, và đây là mặc định khi có biến `RENDER`** (với `1` giới hạn tần suất không có tác dụng vì mỗi request mang một IP khác nhau; với `3`, một mạng bị 429 ở lần thứ 21 còn mạng khác vẫn dùng được). Ở nơi khác mặc định `0` (không tin `X-Forwarded-For`); muốn dùng thì tự đo lại bằng cách gửi 22 request `/start`. Nếu chạy trên Render mà giá trị là `0`, BFF in cảnh báo lúc khởi động. Chuỗi ngắn hơn số proxy đã đặt (ví dụ request đi qua ít proxy hơn) thì BFF dùng địa chỉ kết nối trực tiếp, không dùng giá trị do client tự đặt. Đặt thấp quá thì giới hạn vô hiệu; đặt cao quá thì mọi người chung một IP và dễ bị 429 nhầm. |
 
 Redirect URL phải đăng ký ở LinkedIn Developer Portal (tab Auth của App Member): `{BFF_PUBLIC_URL}/auth/linkedin/callback`.
+
+**Không nhầm hai callback:** LinkedIn → BFF vẫn là `https://social-agent-linkedin-bff.onrender.com/auth/linkedin/callback`.
+BFF → Android là `https://social-agent-linkedin-bff.onrender.com/oauth/linkedin/app-callback`.
+Chuyển App Link không yêu cầu thay URL provider callback trên Portal nếu endpoint BFF không đổi.
+
+## Hợp đồng callback Android (#90)
+
+- Thành công: HTTP 302 về App Link với `exchange_code` và `state` trong query. Không đưa provider `code`, token, verifier hoặc secret lên URL trả về app.
+- Hủy: HTTP 302 cùng App Link với `error=access_denied` và `state`.
+- Lỗi OAuth/thiếu provider code: `error=oauth_error`; lỗi đổi token/timeout: `error=exchange_failed`; kho mã đầy: `error=busy`. Các nhánh này giữ state của phiên hợp lệ và không có exchange code.
+- State sai/thiếu/hết hạn/chưa đăng ký hoặc callback lặp: HTTP 400, không tạo redirect hay gọi LinkedIn. Không tạo phiên mới chỉ từ callback bên ngoài.
+- App kiểm tra phiên chờ/state rồi POST mã và PKCE verifier tới `/auth/linkedin/token`. Verifier sai, state sai, mã hết hạn/dùng lại đều bị từ chối. Hai request đồng thời chỉ một request lấy được mã.
+- Trang `/oauth/linkedin/app-callback` không phải API xác thực. Trang tĩnh không phản chiếu query, không script/analytics/cookie, không tự gọi token endpoint; truy cập trang không đồng nghĩa đăng nhập thành công.
+- Không có custom scheme fallback. App Links vẫn cần domain verification; state/PKCE không bị thay thế.
+
+Xem [hướng dẫn triển khai và kiểm chứng #90](docs/issue-90-deployment.md).
 
 ## Chạy và test
 ```bash

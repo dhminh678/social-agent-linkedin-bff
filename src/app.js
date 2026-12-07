@@ -17,6 +17,22 @@
 
 const crypto = require('node:crypto');
 const net = require('node:net');
+const { parseAppRedirectUri } = require('./config');
+
+// Trang dự phòng tĩnh, không phản chiếu query/code/state hay tự gọi endpoint đổi token.
+const APP_CALLBACK_PAGE = `<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Social Agent — LinkedIn</title></head>
+<body><main>
+<h1>Quay lại Social Agent</h1>
+<p>Nếu ứng dụng chưa mở, hãy quay lại Social Agent và bắt đầu đăng nhập lại.
+Kiểm tra mục Mở liên kết được hỗ trợ của ứng dụng trong cài đặt Android.</p>
+<section lang="en"><h2>Return to Social Agent</h2>
+<p>If the app has not opened, return to Social Agent and start sign-in again.
+Check the app's Open supported links setting in Android.</p></section>
+</main></body></html>`;
 
 const AUTHORIZATION_TTL_MS = 10 * 60 * 1000;
 const EXCHANGE_TTL_MS = 60 * 1000;
@@ -176,15 +192,17 @@ function createApp({ config, fetchImpl = globalThis.fetch, now = Date.now, rando
   for (const key of ['clientId', 'clientSecret', 'publicUrl', 'appRedirectUri']) {
     if (!config || !config[key]) throw new Error(`Thiếu cấu hình: ${key}`);
   }
+  const appRedirectUri = parseAppRedirectUri(config.appRedirectUri);
+  const appCallbackPath = new URL(appRedirectUri).pathname;
   const appLinkFingerprints = config.appLinkSha256Fingerprints || [];
-const fingerprintPattern = /^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/;
+  const fingerprintPattern = /^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/;
 
-if (
-  !Array.isArray(appLinkFingerprints) ||
-  appLinkFingerprints.some((value) => !fingerprintPattern.test(value))
-) {
-  throw new Error('Fingerprint Android App Links không hợp lệ');
-}
+  if (
+    !Array.isArray(appLinkFingerprints) ||
+    appLinkFingerprints.some((value) => !fingerprintPattern.test(value))
+  ) {
+    throw new Error('Fingerprint Android App Links không hợp lệ');
+  }
   const makeToken = randomToken || (() => crypto.randomBytes(32).toString('base64url'));
   const callbackUrl = `${config.publicUrl.replace(/\/+$/, '')}/auth/linkedin/callback`;
   const pending = new ExpiringStore(now, AUTHORIZATION_TTL_MS);
@@ -229,7 +247,7 @@ if (
   }
 
   function redirectToApp(res, params) {
-    const target = `${config.appRedirectUri}?${new URLSearchParams(params).toString()}`;
+    const target = `${appRedirectUri}?${new URLSearchParams(params).toString()}`;
     res.writeHead(302, { Location: target, 'Cache-Control': 'no-store' });
     res.end();
   }
@@ -380,8 +398,22 @@ if (
   }
 
   return async function handler(req, res) {
+    // Callback có mã dùng một lần: không chuyển query sang trang đích qua Referer.
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     try {
       const url = new URL(req.url, 'http://localhost');
+      if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === appCallbackPath) {
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Length': Buffer.byteLength(APP_CALLBACK_PAGE),
+          'Cache-Control': 'no-store',
+          'Content-Security-Policy': "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+          'X-Frame-Options': 'DENY',
+        });
+        // OS mở App Link trước khi cần trang này; truy cập web không chứng minh xác thực thành công.
+        return res.end(req.method === 'HEAD' ? undefined : APP_CALLBACK_PAGE);
+      }
       if (req.method === 'GET' && url.pathname === '/.well-known/assetlinks.json') {
         if (appLinkFingerprints.length === 0) {
           return sendJson(res, 503, { error: 'assetlinks_not_configured' });

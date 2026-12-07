@@ -11,6 +11,34 @@
  */
 const RENDER_DEFAULT_PROXY_HOPS = 3;
 
+// Phải khớp Manifest và LinkedInBffAuth.APP_REDIRECT_URI của Android (#90).
+const ANDROID_APP_REDIRECT_URI = 'https://social-agent-linkedin-bff.onrender.com/oauth/linkedin/app-callback';
+
+/** Không giữ fallback custom scheme hoặc chấp nhận đích khác hợp đồng Android. */
+function parseAppRedirectUri(raw) {
+  if (raw === undefined) return ANDROID_APP_REDIRECT_URI;
+  if (typeof raw !== 'string' || raw.trim() !== ANDROID_APP_REDIRECT_URI) {
+    // Không đưa giá trị cấu hình vào lỗi/log vì có thể chứa query nhạy cảm.
+    throw new Error('APP_REDIRECT_URI phải khớp HTTPS App Link của Android (#90)');
+  }
+  return ANDROID_APP_REDIRECT_URI;
+}
+
+/** Đọc cấu hình mà không thay đổi biến môi trường; không ghi log các giá trị. */
+function readConfig(env = process.env) {
+  return {
+    clientId: env.LINKEDIN_MEMBER_CLIENT_ID,
+    clientSecret: env.LINKEDIN_MEMBER_CLIENT_SECRET,
+    publicUrl: env.BFF_PUBLIC_URL,
+    appRedirectUri: parseAppRedirectUri(env.APP_REDIRECT_URI),
+    trustedProxyHops: parseTrustedProxyHops(env.TRUSTED_PROXY_HOPS, Boolean(env.RENDER)),
+    appLinkSha256Fingerprints: (env.ANDROID_APP_LINK_SHA256_FINGERPRINTS || '')
+      .split(/[,\s]+/)
+      .map((value) => value.trim().toUpperCase())
+      .filter(Boolean),
+  };
+}
+
 function parseTrustedProxyHops(raw, onRender) {
   const fallback = onRender ? RENDER_DEFAULT_PROXY_HOPS : 0;
   if (raw === undefined || raw === null) return fallback;
@@ -19,4 +47,4 @@ function parseTrustedProxyHops(raw, onRender) {
   return Number(text);
 }
 
-module.exports = { parseTrustedProxyHops, RENDER_DEFAULT_PROXY_HOPS };
+module.exports = { parseTrustedProxyHops, RENDER_DEFAULT_PROXY_HOPS, ANDROID_APP_REDIRECT_URI, parseAppRedirectUri, readConfig };

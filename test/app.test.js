@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const { createApp, ExpiringStore, sha256Base64Url, EXCHANGE_TTL_MS, LINKEDIN_TOKEN_ENDPOINT } = require('../src/app');
 
 const SECRET = 'bi-mat-cua-server-khong-duoc-lo';
-const APP_REDIRECT = 'com.lttbdd.socialagent://oauth/linkedin/callback';
+const APP_REDIRECT = 'https://social-agent-linkedin-bff.onrender.com/oauth/linkedin/app-callback';
 const STATE = 'state_hop_le_0123456789abcdef';
 const VERIFIER = 'verifier-hop-le-0123456789-0123456789-0123456789-abcdef';
 const CHALLENGE = sha256Base64Url(VERIFIER);
@@ -51,7 +51,8 @@ function parseLocation(res) {
   assert.equal(res.status, 302);
   const location = res.headers.get('location');
   assert.ok(location.startsWith(`${APP_REDIRECT}?`), `Location sai: ${location}`);
-  return new URL(location.replace(APP_REDIRECT, 'https://app.invalid/cb')).searchParams;
+  assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
+  return new URL(location).searchParams;
 }
 
 test('luồng đầy đủ: start → callback → token trả đúng hạn thật và scope thật', async () => {
@@ -61,6 +62,8 @@ test('luồng đầy đủ: start → callback → token trả đúng hạn th�
     const cb = await ctx.get(`/auth/linkedin/callback?code=ma_code_linkedin&state=${STATE}`);
     const params = parseLocation(cb);
     assert.equal(params.get('state'), STATE);
+    assert.deepEqual([...params.keys()].sort(), ['exchange_code', 'state']);
+    assert.equal(cb.headers.get('cache-control'), 'no-store');
 
     const tokenRes = await ctx.post('/auth/linkedin/token', {
       exchange_code: params.get('exchange_code'),
@@ -675,5 +678,91 @@ test('assetlinks trả 503 khi chưa cấu hình fingerprint', async () => {
     });
   } finally {
     await ctx.close();
+  }
+});
+
+test('App Link GET và HEAD trả trang tĩnh EN VI, không echo query hoặc gọi LinkedIn', async () => {
+  const ctx = await setup();
+  const path = '/oauth/linkedin/app-callback';
+  try {
+    const clean = await ctx.get(path);
+    const html = await clean.text();
+    assert.equal(clean.status, 200);
+    assert.match(clean.headers.get('content-type'), /^text\/html; charset=utf-8/);
+    assert.match(html, /lang="vi"/);
+    assert.match(html, /lang="en"/);
+    assert.equal(clean.headers.get('location'), null);
+    assert.equal(clean.headers.get('set-cookie'), null);
+    assert.equal(clean.headers.get('cache-control'), 'no-store');
+    assert.equal(clean.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(clean.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(clean.headers.get('x-frame-options'), 'DENY');
+    assert.match(clean.headers.get('content-security-policy'), /default-src 'none'/);
+    assert.match(clean.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+
+    const query = new URLSearchParams({
+      exchange_code: 'fake-exchange-khong-echo', state: STATE,
+      access_token: 'fake-token-khong-echo', error_description: '<script>alert(1)</script>',
+      redirect_uri: 'https://attacker.example',
+    });
+    const dirty = await ctx.get(`${path}?${query}`);
+    assert.equal(dirty.status, 200);
+    assert.equal(await dirty.text(), html);
+    const head = await fetch(`http://127.0.0.1:${ctx.server.address().port}${path}?${query}`, { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(await head.text(), '');
+    assert.equal(Number(head.headers.get('content-length')), Buffer.byteLength(html));
+    assert.equal(head.headers.get('cache-control'), 'no-store');
+    assert.equal(head.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(ctx.calls.length, 0);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('trang dự phòng không tiêu thụ exchange_code hoặc coi việc mở trang là đăng nhập', async () => {
+  const ctx = await setup();
+  try {
+    const exchange_code = await getExchangeCode(ctx);
+    assert.equal((await ctx.get(`/oauth/linkedin/app-callback?exchange_code=${exchange_code}&state=${STATE}`)).status, 200);
+    const token = await ctx.post('/auth/linkedin/token', { exchange_code, state: STATE, code_verifier: VERIFIER });
+    assert.equal(token.status, 200);
+    assert.equal((await token.json()).access_token, 'AQtoken');
+    assert.equal(ctx.calls.length, 1);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('hai request đổi cùng mã đồng thời chỉ có một request thành công', async () => {
+  const ctx = await setup();
+  try {
+    const exchange_code = await getExchangeCode(ctx);
+    const body = { exchange_code, state: STATE, code_verifier: VERIFIER };
+    const responses = await Promise.all([ctx.post('/auth/linkedin/token', body), ctx.post('/auth/linkedin/token', body)]);
+    assert.deepEqual(responses.map((r) => r.status).sort(), [200, 400]);
+    const rejected = responses.find((r) => r.status === 400);
+    assert.deepEqual(await rejected.json(), { error: 'invalid_grant' });
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('callback hủy hoặc thiếu provider code giữ state, không trả code và không dùng lại phiên', async () => {
+  for (const suffix of ['', '&error=access_denied', '&error=user_cancelled_authorize', '&error=invalid_scope']) {
+    const ctx = await setup();
+    try {
+      await startSession(ctx);
+      const res = await ctx.get(`/auth/linkedin/callback?state=${STATE}${suffix}`);
+      const params = parseLocation(res);
+      assert.equal(params.get('state'), STATE);
+      assert.deepEqual([...params.keys()].sort(), ['error', 'state']);
+      const cancelled = suffix.includes('access_denied') || suffix.includes('user_cancelled');
+      assert.equal(params.get('error'), cancelled ? 'access_denied' : 'oauth_error');
+      assert.equal((await ctx.get(`/auth/linkedin/callback?code=fake-code&state=${STATE}`)).status, 400);
+      assert.equal(ctx.calls.length, 0);
+    } finally {
+      await ctx.close();
+    }
   }
 });
