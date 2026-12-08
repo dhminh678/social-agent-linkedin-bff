@@ -6,7 +6,7 @@ const { readConfig, parseAppRedirectUri, ANDROID_APP_REDIRECT_URI } = require('.
 const { createApp } = require('../src/app');
 
 const APP_LINK = 'https://social-agent-linkedin-bff.onrender.com/oauth/linkedin/app-callback';
-const FINGERPRINT = 'AA:7C:6B:5D:C2:24:C4:60:6C:0D:19:7B:30:0E:1F:E8:41:3C:05:DD:50:4B:A7:B6:9F:B1:AD:3F:2C:95:25:D9';
+const FINGERPRINT = Array(32).fill('A1').join(':');
 
 test('cấu hình mặc định và env đều dùng đúng HTTPS App Link của Android', () => {
   assert.equal(ANDROID_APP_REDIRECT_URI, APP_LINK);
@@ -15,11 +15,18 @@ test('cấu hình mặc định và env đều dùng đúng HTTPS App Link của
   assert.equal(parseAppRedirectUri(` ${APP_LINK} `), APP_LINK);
 });
 
-test('từ chối env scheme cũ hoặc URI không khớp, không log lại giá trị cấu hình', () => {
+test('override host HTTPS qua env nhưng giữ path và không sửa env gốc', () => {
+  const uri = 'https://staging.example.com/oauth/linkedin/app-callback';
+  const env = { APP_REDIRECT_URI: uri };
+  assert.equal(readConfig(env).appRedirectUri, uri);
+  assert.deepEqual(env, { APP_REDIRECT_URI: uri });
+});
+
+test('từ chối env scheme cũ hoặc URI không an toàn, không log lại giá trị cấu hình', () => {
   const candidates = [
     'com.lttbdd.socialagent://oauth/linkedin/callback',
     APP_LINK.replace('https://', 'http://'),
-    APP_LINK.replace('.onrender.com/', '.onrender.com.attacker.example/'),
+    APP_LINK.replace('https://', 'https://user:password@'),
     APP_LINK.replace('/oauth/linkedin/app-callback', '/auth/linkedin/callback'),
     `${APP_LINK}?exchange_code=khong-duoc-lo`,
     `${APP_LINK}#khong-duoc-lo`,
@@ -30,7 +37,7 @@ test('từ chối env scheme cũ hoặc URI không khớp, không log lại giá
   ];
   for (const uri of candidates) {
     assert.throws(() => readConfig({ APP_REDIRECT_URI: uri }), (error) => {
-      assert.equal(error.message, 'APP_REDIRECT_URI phải khớp HTTPS App Link của Android (#90)');
+      assert.equal(error.message, 'APP_REDIRECT_URI phải là HTTPS App Link không có query, fragment hoặc thông tin đăng nhập (#90)');
       return true;
     });
   }

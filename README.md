@@ -36,7 +36,7 @@ BFF không chuyển tiếp `refresh_token`, không có refresh/logout, không gh
 | `LINKEDIN_MEMBER_CLIENT_ID` | Client ID của App Member (công khai) |
 | `LINKEDIN_MEMBER_CLIENT_SECRET` | Primary Client Secret của App Member. **Chỉ đặt trên máy chủ.** |
 | `BFF_PUBLIC_URL` | URL HTTPS công khai của BFF, không có `/` cuối |
-| `APP_REDIRECT_URI` | Mặc định `https://social-agent-linkedin-bff.onrender.com/oauth/linkedin/app-callback`, khớp Android #90. Nếu đặt env, phải là đúng URI này; scheme cũ/URI khác làm server từ chối khởi động. |
+| `APP_REDIRECT_URI` | Mặc định `https://social-agent-linkedin-bff.onrender.com/oauth/linkedin/app-callback`, khớp Android #90. Cho phép người quản trị override host HTTPS qua env; giữ path `/oauth/linkedin/app-callback`, không userinfo/query/fragment. Domain override phải khớp Manifest/URI/assetlinks của APK môi trường tương ứng. Scheme cũ bị từ chối. |
 | `ANDROID_APP_LINK_SHA256_FINGERPRINTS` | SHA-256 chứng chỉ ký APK, phân cách bằng dấu phẩy/khoảng trắng. Giữ fingerprint đã xác minh, chỉ bổ sung chứng chỉ được phép sau khi đối chiếu APK. Thiếu thì endpoint assetlinks trả 503. |
 | `PORT` | Mặc định 8787 |
 | `TRUSTED_PROXY_HOPS` | Số proxy tin cậy đứng trước BFF, dùng để lấy IP thật từ `X-Forwarded-For` (BFF lấy phần tử thứ N tính từ cuối). **Trên Render đã đo ngày 18/11: `3`, và đây là mặc định khi có biến `RENDER`** (với `1` giới hạn tần suất không có tác dụng vì mỗi request mang một IP khác nhau; với `3`, một mạng bị 429 ở lần thứ 21 còn mạng khác vẫn dùng được). Ở nơi khác mặc định `0` (không tin `X-Forwarded-For`); muốn dùng thì tự đo lại bằng cách gửi 22 request `/start`. Nếu chạy trên Render mà giá trị là `0`, BFF in cảnh báo lúc khởi động. Chuỗi ngắn hơn số proxy đã đặt (ví dụ request đi qua ít proxy hơn) thì BFF dùng địa chỉ kết nối trực tiếp, không dùng giá trị do client tự đặt. Đặt thấp quá thì giới hạn vô hiệu; đặt cao quá thì mọi người chung một IP và dễ bị 429 nhầm. |
@@ -56,6 +56,18 @@ Chuyển App Link không yêu cầu thay URL provider callback trên Portal nế
 - App kiểm tra phiên chờ/state rồi POST mã và PKCE verifier tới `/auth/linkedin/token`. Verifier sai, state sai, mã hết hạn/dùng lại đều bị từ chối. Hai request đồng thời chỉ một request lấy được mã.
 - Trang `/oauth/linkedin/app-callback` không phải API xác thực. Trang tĩnh không phản chiếu query, không script/analytics/cookie, không tự gọi token endpoint; truy cập trang không đồng nghĩa đăng nhập thành công.
 - Không có custom scheme fallback. App Links vẫn cần domain verification; state/PKCE không bị thay thế.
+
+### Thứ tự triển khai App Links
+
+1. Cấu hình `ANDROID_APP_LINK_SHA256_FINGERPRINTS` từ chứng chỉ ký APK thật (`.\gradlew.bat signingReport` ở repo Android); giữ các fingerprint production còn sử dụng. Kiểm tra assetlinks HTTPS/HTTP 200, đúng package và không redirect.
+2. Cài APK đã có HTTPS App Link.
+3. Kiểm tra domain đạt `verified` bằng `adb shell pm get-app-links com.lttbdd.socialagent`.
+4. Sau đó mới chuyển `APP_REDIRECT_URI` trên Render sang HTTPS App Link và deploy source tương ứng. Không sửa provider callback trên LinkedIn Portal.
+5. Bắt đầu phiên OAuth mới, đăng nhập thật, xác nhận quay lại Android và tài khoản kết nối. HTTP 200 của trang dự phòng không thay thế bước này.
+
+`.env.example` để fingerprint trống để không gắn ứng dụng vào một khóa debug. Người vận hành phải điền giá trị thật; khi thiếu, assetlinks trả 503, không dùng fingerprint giả để vượt kiểm tra.
+
+APK hiện tại dùng domain Render cố định. Override host ở BFF chỉ dành cho môi trường có APK và assetlinks khớp; không đổi domain production chỉ vì server cho phép cấu hình. Request `/start` hoặc `/callback` không được chọn đích redirect.
 
 Xem [hướng dẫn triển khai và kiểm chứng #90](docs/issue-90-deployment.md).
 

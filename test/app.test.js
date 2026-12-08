@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { createApp, ExpiringStore, sha256Base64Url, EXCHANGE_TTL_MS, LINKEDIN_TOKEN_ENDPOINT } = require('../src/app');
+const { readConfig } = require('../src/config');
 
 const SECRET = 'bi-mat-cua-server-khong-duoc-lo';
 const APP_REDIRECT = 'https://social-agent-linkedin-bff.onrender.com/oauth/linkedin/app-callback';
@@ -17,6 +18,7 @@ async function setup({
   linkedIn,
   trustedProxyHops,
   appLinkSha256Fingerprints = [],
+  appRedirectUri = APP_REDIRECT,
 } = {}) {
   const clock = { t: 1_000_000 };
   const calls = [];
@@ -25,7 +27,7 @@ async function setup({
     return (linkedIn || (async () => ({ ok: true, json: async () => ({ access_token: 'AQtoken', expires_in: 5184000, scope: 'openid,profile,w_member_social', refresh_token: 'KHONG-DUOC-CHUYEN-TIEP' }) })))();
   };
   const handler = createApp({
-    config: { clientId: 'client_id_cong_khai', clientSecret: SECRET, publicUrl: 'https://bff.example.com/', appRedirectUri: APP_REDIRECT, trustedProxyHops, appLinkSha256Fingerprints, },
+    config: { clientId: 'client_id_cong_khai', clientSecret: SECRET, publicUrl: 'https://bff.example.com/', appRedirectUri, trustedProxyHops, appLinkSha256Fingerprints, },
     fetchImpl,
     now: () => clock.t,
   });
@@ -634,8 +636,7 @@ test('hops=3 mà chuỗi X-Forwarded-For ngắn hơn 3 thì dùng địa chỉ k
 });
 
 test('assetlinks trả đúng package và SHA-256 fingerprint', async () => {
-  const fingerprint =
-    'AA:7C:6B:5D:C2:24:C4:60:6C:0D:19:7B:30:0E:1F:E8:41:3C:05:DD:50:4B:A7:B6:9F:B1:AD:3F:2C:95:25:D9';
+  const fingerprint = Array(32).fill('A1').join(':');
 
   const ctx = await setup({
     appLinkSha256Fingerprints: [fingerprint],
@@ -743,6 +744,39 @@ test('hai request đổi cùng mã đồng thời chỉ có một request thành
     assert.deepEqual(responses.map((r) => r.status).sort(), [200, 400]);
     const rejected = responses.find((r) => r.status === 400);
     assert.deepEqual(await rejected.json(), { error: 'invalid_grant' });
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('override env được dùng cho redirect nhưng request không thể đổi đích hoặc provider callback', async () => {
+  const envUri = 'https://staging.example.com/oauth/linkedin/app-callback';
+  const ctx = await setup({ appRedirectUri: readConfig({ APP_REDIRECT_URI: envUri }).appRedirectUri });
+  try {
+    await startSession(ctx);
+    const response = await ctx.get(`/auth/linkedin/callback?code=fake-provider-code&state=${STATE}&redirect_uri=https://attacker.example&app_redirect_uri=https://attacker.example`);
+    assert.equal(response.status, 302);
+    const target = new URL(response.headers.get('location'));
+    assert.equal(`${target.origin}${target.pathname}`, envUri);
+    assert.equal(target.searchParams.get('state'), STATE);
+    assert.ok(target.searchParams.get('exchange_code'));
+    assert.equal(new URLSearchParams(ctx.calls[0].init.body).get('redirect_uri'), 'https://bff.example.com/auth/linkedin/callback');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('assetlinks giữ nguyên nhiều fingerprint debug release từ env', async () => {
+  const first = Array(32).fill('AA').join(':');
+  const second = Array(32).fill('BB').join(':');
+  const config = readConfig({ ANDROID_APP_LINK_SHA256_FINGERPRINTS: `${first}, ${second.toLowerCase()}` });
+  const ctx = await setup({ appLinkSha256Fingerprints: config.appLinkSha256Fingerprints });
+  try {
+    const response = await ctx.get('/.well-known/assetlinks.json');
+    assert.equal(response.status, 200);
+    const target = (await response.json())[0].target;
+    assert.equal(target.package_name, 'com.lttbdd.socialagent');
+    assert.deepEqual(target.sha256_cert_fingerprints, [first, second]);
   } finally {
     await ctx.close();
   }
